@@ -162,12 +162,12 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 			for i, tx := range txs {
 				isSystem, err := posa.IsSystemTransaction(tx, header)
 				if err != nil {
-					return nil, err
+					return nil, invalidExecution(block, nil, err)
 				}
 				if isSystem {
 					systemTxs = append(systemTxs, tx)
 				} else if len(systemTxs) != 0 {
-					return nil, fmt.Errorf("normal tx %d [%v] after systemTx", i, tx.Hash().Hex())
+					return nil, invalidExecution(block, nil, fmt.Errorf("normal tx %d [%v] after systemTx", i, tx.Hash().Hex()))
 				}
 			}
 		}
@@ -283,7 +283,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash().Hex(), err)
+			return nil, invalidExecution(block, nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, txs[i].Hash().Hex(), err))
 		}
 		lane.RecordUsedFrom(res.laneType, gp, usedBefore)
 		// Correct the receipt object with block-level fields
@@ -330,11 +330,11 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		body := &types.Body{Transactions: txs, Uncles: block.Uncles(), Withdrawals: block.Withdrawals()}
 		if err := p.chain.Engine().Finalize(p.chain, header, NewSystemTxStateDB(postState, blockAccessList), body, &receipts, &systemTxs, &gasUsed, cfg.Tracer); err != nil {
 			postEVM.Release()
-			return nil, err
+			return nil, executionRuleError(block, postState, err)
 		}
 		if len(receipts) != len(block.Transactions()) {
 			postEVM.Release()
-			return nil, fmt.Errorf("receipt count mismatch: have %d, want %d", len(receipts), len(block.Transactions()))
+			return nil, invalidExecution(block, postState, fmt.Errorf("receipt count mismatch: have %d, want %d", len(receipts), len(block.Transactions())))
 		}
 		for _, receipt := range receipts[numUserReceipts:] {
 			for _, lg := range receipt.Logs {
@@ -361,7 +361,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 	}
 	systemExec += time.Since(postStart)
 	if err := lane.Verify(gasUsed, gp); err != nil {
-		return nil, laneReject(err)
+		return nil, executionRuleError(block, postState, laneReject(err))
 	}
 	lane.recordImported()
 
@@ -485,7 +485,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				// exceed the block gas limit.
 				execGas, stateGas := spent.load()
 				if execGas > gasLimit || stateGas > gasLimit {
-					return fmt.Errorf("%w: gas limit %d, execution %d, state %d", ErrGasLimitReached, gasLimit, execGas, stateGas)
+					return invalidExecution(block, nil, fmt.Errorf("%w: gas limit %d, execution %d, state %d", ErrGasLimitReached, gasLimit, execGas, stateGas))
 				}
 				i := int(cursor.Add(1)) - 1
 				if i >= len(txs) {
@@ -494,7 +494,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				tx := txs[i]
 				msg, err := TransactionToMessage(tx, signer, header.BaseFee)
 				if err != nil {
-					return fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
+					return invalidExecution(block, nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err))
 				}
 
 				// Construct the dedicated pre-tx state with the BAL overlay wrapped.
@@ -515,7 +515,7 @@ func (p *StateProcessor) executeTransactionsParallel(ctx context.Context, block 
 				gp := NewGasPool(gasLimit)
 				receipt, accessList, err := ApplyTransactionWithEVM(ctx, msg, gp, sdb, blockNumber, blockHash, context.Time, tx, evm)
 				if err != nil {
-					return fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
+					return invalidExecution(block, sdb, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err))
 				}
 				if dbErr := sdb.Error(); dbErr != nil {
 					return fmt.Errorf("database error while applying tx %d [%v]: %w", i, tx.Hash().Hex(), dbErr)

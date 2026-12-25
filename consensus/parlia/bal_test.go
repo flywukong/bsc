@@ -191,7 +191,7 @@ func testParliaSystemTransactionBAL(t *testing.T, amsterdam bool) {
 		invalid := types.MustSignNewTx(testKey, engine.signer, &types.LegacyTx{To: &validatorContract, Gas: msg.GasLimit, GasPrice: common.Big0, Value: big.NewInt(99), Data: data})
 		block = block.WithBody(types.Body{Transactions: []*types.Transaction{userTx, invalid}})
 		statedb, _ = state.New(parent.Root, state.NewDatabase(tdb, nil))
-		if _, err := core.NewStateProcessor(chain.HeaderChain()).Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil); err == nil || !strings.Contains(err.Error(), "expected tx hash") {
+		if _, err := core.NewStateProcessor(chain.HeaderChain()).Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil); !errors.Is(err, core.ErrInvalidSystemTx) || !strings.Contains(err.Error(), "expected tx hash") {
 			t.Fatalf("parallel execution bypassed Parlia system transaction validation: %v", err)
 		}
 	})

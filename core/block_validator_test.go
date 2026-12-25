@@ -18,6 +18,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -27,10 +28,16 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/clique"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/types/bal"
+	buildertypes "github.com/ethereum/go-ethereum/core/types/builder"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/stretchr/testify/require"
 )
 
 // Tests that simple header verification works, for both good and bad blocks.
@@ -271,4 +278,45 @@ func TestCalcGasLimit(t *testing.T) {
 			t.Errorf("test %d: have %d want %d", i, have, want)
 		}
 	}
+}
+
+type failedBidBlockReader struct{ state.Reader }
+
+func (failedBidBlockReader) Account(common.Address) (*types.StateAccount, error) {
+	return nil, fmt.Errorf("state unavailable")
+}
+
+func TestBidBlockExecutionErrors(t *testing.T) {
+	chain, blocks, _, _ := balReplayTestChain(t, rawdb.PathScheme)
+	header := blocks[0].Header()
+	tag := buildertypes.EncodeBlockMevInfo(buildertypes.BlockMevInfoVersionBidBlock, common.Address{1})
+	header.RequestsHash = &tag
+	empty := new(bal.BlockAccessList)
+
+	// A peer can attach the wrong BAL to an otherwise valid block.
+	block := blocks[0].WithSeal(header).WithAccessList(empty)
+	_, err := chain.InsertChain(types.Blocks{block})
+	require.ErrorContains(t, err, "access list hash mismatch")
+	require.False(t, IsInvalidBidBlock(err, block.Hash()))
+	require.False(t, badBidBlockEvidenced.Contains(block.Hash()))
+
+	// Committing to that same BAL contradicts the actual execution.
+	hash := empty.Hash()
+	header.BlockAccessListHash = &hash
+	invalid := block.WithSeal(header)
+	_, err = chain.InsertChain(types.Blocks{invalid})
+	require.ErrorContains(t, err, "access list hash mismatch")
+	require.True(t, IsInvalidBidBlock(fmt.Errorf("insert: %w", err), invalid.Hash()))
+	require.False(t, IsInvalidBidBlock(err, block.Hash()))
+	require.True(t, badBidBlockEvidenced.Contains(invalid.Hash()))
+
+	// A failed account read can make a valid transaction appear unfunded.
+	db, err := state.NewWithReader(chain.CurrentBlock().Root, state.NewDatabaseForTesting(), failedBidBlockReader{})
+	require.NoError(t, err)
+	_, err = chain.processor.Process(context.Background(), block, db, nil, nil, vm.Config{DisableParallelExecution: true}, nil)
+	require.Error(t, db.Error())
+	require.ErrorIs(t, err, ErrInsufficientFunds)
+	require.False(t, IsInvalidBidBlock(err, block.Hash()))
+	require.False(t, IsInvalidBidBlock(executionRuleError(block, nil, paymentlane.ErrStateUnavailable), block.Hash()))
+	require.True(t, IsInvalidBidBlock(executionRuleError(block, nil, paymentlane.ErrViolated), block.Hash()))
 }

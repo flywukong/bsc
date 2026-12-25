@@ -172,13 +172,13 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 	}
 	header := block.Header()
 	if block.GasUsed() != res.GasUsed {
-		return fmt.Errorf("invalid gas used (remote: %d local: %d)", block.GasUsed(), res.GasUsed)
+		return invalidExecution(block, statedb, fmt.Errorf("invalid gas used (remote: %d local: %d)", block.GasUsed(), res.GasUsed))
 	}
 	// Validate the received block's bloom with the one derived from the generated receipts.
 	// For valid blocks this should always validate to true.
 	rbloom := res.blockBloom()
 	if rbloom != header.Bloom {
-		return fmt.Errorf("invalid bloom (remote: %x  local: %x)", header.Bloom, rbloom)
+		return invalidExecution(block, statedb, fmt.Errorf("invalid bloom (remote: %x  local: %x)", header.Bloom, rbloom))
 	}
 	// In stateless mode, return early because the receipt and state root are not
 	// provided through the witness, rather the cross validator needs to return it.
@@ -188,7 +188,7 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 	// The receipt Trie's root (R = (Tr [[H1, R1], ... [Hn, Rn]]))
 	receiptSha := res.receiptRoot()
 	if receiptSha != header.ReceiptHash {
-		return fmt.Errorf("invalid receipt root hash (remote: %x local: %x)", header.ReceiptHash, receiptSha)
+		return invalidExecution(block, statedb, fmt.Errorf("invalid receipt root hash (remote: %x local: %x)", header.ReceiptHash, receiptSha))
 	}
 	// Preserve the consensus engine's request validation (Parlia and Ethereum
 	// have different request semantics).
@@ -205,10 +205,10 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 			return errors.New("block access list hash not set in header")
 		}
 		if remote := *header.BlockAccessListHash; local != remote {
-			return fmt.Errorf("access list hash mismatch, local: %x, remote: %x", local, remote)
+			return invalidExecution(block, statedb, fmt.Errorf("access list hash mismatch, local: %x, remote: %x", local, remote))
 		}
 		if err := enc.Validate(block.GasLimit(), len(block.Transactions())); err != nil {
-			return fmt.Errorf("invalid block access list: %v", err)
+			return invalidExecution(block, statedb, fmt.Errorf("invalid block access list: %v", err))
 		}
 	}
 	// TODO(BSC): Benchmark concurrent BAL and state-root validation on block import.
@@ -216,7 +216,7 @@ func (v *BlockValidator) ValidateState(block *types.Block, statedb *state.StateD
 	// Validate the state root against the received state root and throw
 	// an error if they don't match.
 	if root := statedb.IntermediateRoot(rules); header.Root != root {
-		return fmt.Errorf("invalid merkle root (remote: %x local: %x) dberr: %w", header.Root, root, statedb.Error())
+		return invalidExecution(block, statedb, fmt.Errorf("invalid merkle root (remote: %x local: %x) dberr: %w", header.Root, root, statedb.Error()))
 	}
 	return nil
 }

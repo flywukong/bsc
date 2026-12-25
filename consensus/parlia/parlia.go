@@ -1528,7 +1528,7 @@ func (p *Parlia) Finalize(chain consensus.ChainHeaderReader, header *types.Heade
 	}
 
 	if len(*systemTxs) > 0 {
-		return errors.New("the length of systemTxs do not match")
+		return fmt.Errorf("%w: the length of systemTxs do not match", core.ErrInvalidSystemTx)
 	}
 	return nil
 }
@@ -2258,11 +2258,11 @@ func (p *Parlia) applyTransaction(
 	case systemTxPacking:
 	case systemTxImporting:
 		if receivedTxs == nil || len(*receivedTxs) == 0 || (*receivedTxs)[0] == nil {
-			return errors.New("supposed to get a actual transaction, but get none")
+			return fmt.Errorf("%w: supposed to get a actual transaction, but get none", core.ErrInvalidSystemTx)
 		}
 		actualTx := (*receivedTxs)[0]
 		if !bytes.Equal(p.signer.Hash(actualTx).Bytes(), expectedHash.Bytes()) {
-			return fmt.Errorf("expected tx hash %v, get %v, nonce %d, to %s, value %s, gas %d, gasPrice %s, data %s", expectedHash.String(), actualTx.Hash().String(),
+			return fmt.Errorf("%w: expected tx hash %v, get %v, nonce %d, to %s, value %s, gas %d, gasPrice %s, data %s", core.ErrInvalidSystemTx, expectedHash.String(), actualTx.Hash().String(),
 				expectedTx.Nonce(),
 				expectedTx.To().String(),
 				expectedTx.Value().String(),
@@ -2313,6 +2313,9 @@ func (p *Parlia) applyTransaction(
 
 	gasUsed, err := applyMessage(msg, evm, state, header, p.chainConfig, chainContext)
 	if err != nil {
+		if mode == systemTxImporting {
+			return fmt.Errorf("%w: %w", core.ErrInvalidSystemTx, err)
+		}
 		return err
 	}
 	*txs = append(*txs, expectedTx)

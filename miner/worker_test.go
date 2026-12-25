@@ -531,3 +531,32 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 		}
 	}
 }
+
+func TestBidBlockRevokeOnInvalidExecution(t *testing.T) {
+	engine := ethash.NewFullFaker()
+	genesis := &core.Genesis{Config: ethashChainConfig}
+	_, blocks, _ := core.GenerateChainWithGenesis(genesis, engine, 1, nil)
+	chain, err := core.NewBlockChain(rawdb.NewMemoryDatabase(), genesis, engine, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	w := &worker{chain: chain, mux: new(event.TypeMux), permMgr: NewBidBlockPermissionManager("")}
+	builder := common.Address{1}
+	task := &task{bidBlockInfo: &bidBlockTaskInfo{builder: builder}}
+	header := blocks[0].Header()
+	setBidMevInfo(header, builder, true)
+
+	// Failure to find the parent says nothing about the builder.
+	orphan := types.CopyHeader(header)
+	orphan.ParentHash = common.Hash{1}
+	w.handleBidBlockResult(blocks[0].WithSeal(orphan), task)
+	if !w.permMgr.IsAllowed(builder) {
+		t.Fatal("revoked builder for an unknown parent")
+	}
+	header.Root = common.Hash{1}
+	w.handleBidBlockResult(blocks[0].WithSeal(header), task)
+	if w.permMgr.IsAllowed(builder) {
+		t.Fatal("did not revoke builder for an invalid state root")
+	}
+}

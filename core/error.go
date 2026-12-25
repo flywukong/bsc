@@ -19,6 +19,9 @@ package core
 import (
 	"errors"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/paymentlane"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
@@ -35,10 +38,50 @@ var (
 	// ErrCurrentBlockNotFound is returned when current block not found.
 	ErrCurrentBlockNotFound = errors.New("current block not found")
 
+	// ErrInvalidSystemTx identifies a system transaction that fails consensus checks.
+	ErrInvalidSystemTx = errors.New("invalid system transaction")
+
 	// ErrBlockOversized is returned if the size of the RLP-encoded block
 	// exceeds the cap established by EIP 7934
 	ErrBlockOversized = errors.New("block RLP-encoded size exceeds maximum")
 )
+
+type invalidBidBlockError struct {
+	error
+	hash common.Hash
+}
+
+func (e *invalidBidBlockError) Unwrap() error { return e.error }
+
+// invalidExecution marks a consensus failure at its source. A failed state read
+// can yield a spurious mismatch, so check the state used by this execution.
+func invalidExecution(block *types.Block, db *state.StateDB, err error) error {
+	if db != nil && db.Error() != nil {
+		return err
+	}
+	if _, ok := badBidBlockBuilder(block); !ok {
+		return err
+	}
+	return &invalidBidBlockError{error: err, hash: block.Hash()}
+}
+
+// Finalization and payment lane checks can also fail on local state lookups.
+func executionRuleError(block *types.Block, db *state.StateDB, err error) error {
+	if errors.Is(err, paymentlane.ErrStateUnavailable) {
+		return err
+	}
+	if errors.Is(err, ErrInvalidSystemTx) || errors.Is(err, paymentlane.ErrViolated) {
+		return invalidExecution(block, db, err)
+	}
+	return err
+}
+
+// IsInvalidBidBlock reports whether execution proved this particular BidBlock
+// invalid. InsertChain can also return errors from replaying an ancestor.
+func IsInvalidBidBlock(err error, hash common.Hash) bool {
+	var invalid *invalidBidBlockError
+	return errors.As(err, &invalid) && invalid.hash == hash
+}
 
 // List of evm-call-message pre-checking errors. All state transition messages will
 // be pre-checked before execution. If any invalidation detected, the corresponding

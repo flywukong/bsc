@@ -150,7 +150,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		}
 		if isPoSA {
 			if isSystemTx, err := posa.IsSystemTransaction(tx, block.Header()); err != nil {
-				return nil, err
+				return nil, invalidExecution(block, statedb, err)
 			} else if isSystemTx {
 				systemTxs = append(systemTxs, tx)
 				continue
@@ -159,20 +159,20 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		if p.chain.Config().IsCancun(block.Number(), block.Time()) {
 			if len(systemTxs) > 0 {
 				// systemTxs should be always at the end of block.
-				return nil, fmt.Errorf("normal tx %d [%v] after systemTx", i, tx.Hash().Hex())
+				return nil, invalidExecution(block, statedb, fmt.Errorf("normal tx %d [%v] after systemTx", i, tx.Hash().Hex()))
 			}
 		}
 
 		msg, err := TransactionToMessage(tx, signer, header.BaseFee)
 		if err != nil {
-			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
+			return nil, invalidExecution(block, statedb, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err))
 		}
 		laneType := lane.Classify(tx)
 		usedBefore := gp.Snapshot()
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
 		receipt, bal, err := applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, context.Time, tx, evm, eagerBloom)
 		if err != nil {
-			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
+			return nil, invalidExecution(block, statedb, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err))
 		}
 		lane.RecordUsedFrom(laneType, gp, usedBefore)
 		commonTxs = append(commonTxs, tx)
@@ -201,10 +201,10 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	}
 	err = p.chain.Engine().Finalize(p.chain, header, finalizeState, body, &receipts, &systemTxs, &gasUsed, cfg.Tracer)
 	if err != nil {
-		return nil, err
+		return nil, executionRuleError(block, statedb, err)
 	}
 	if len(receipts) != len(block.Transactions()) {
-		return nil, fmt.Errorf("receipt count mismatch: have %d, want %d", len(receipts), len(block.Transactions()))
+		return nil, invalidExecution(block, statedb, fmt.Errorf("receipt count mismatch: have %d, want %d", len(receipts), len(block.Transactions())))
 	}
 	// Digest the system-tx receipts and collect their logs after Finalize.
 	for _, receipt := range receipts[numUserReceipts:] {
@@ -221,7 +221,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	}
 
 	if err := lane.Verify(gasUsed, gp); err != nil {
-		return nil, laneReject(err)
+		return nil, executionRuleError(block, statedb, laneReject(err))
 	}
 	lane.recordImported()
 

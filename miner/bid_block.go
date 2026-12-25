@@ -17,7 +17,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/parlia"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/paymentlane"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/types/bal"
@@ -377,27 +376,17 @@ func (w *worker) handleBidBlockResult(block *types.Block, task *task) {
 
 	w.mux.Post(core.NewSealedBlockEvent{Block: block})
 
-	// InsertChain re-executes all txs and validates fields the validator could
-	// not check at admission. Any mismatch is treated as builder dishonesty and
-	// revokes the builder for the default lockout window. Categories caught here:
-	//   - Root          (post-execution state root)
-	//   - ReceiptHash   (post-execution receipts trie root)
-	//   - Bloom         (post-execution logs bloom)
-	//   - GasUsed       (cumulative gas consumed)
-	//   - Tx precheck failures (nonce, balance, signature, intrinsic gas, ...)
-	//   - System tx value / params (e.g. deposit value vs. SystemAddress balance)
-	//   - Blob sidecar checks (KZG proofs, blob hashes)
-	//   - BEP-703's payment lane rule
-	// TODO(BEP-732): Prefetch from a validated BAL within a fixed budget. Revoke
-	// only for confirmed invalid execution; classify attachment and local state errors.
+	// TODO(BEP-732): Prefetch from a validated BAL within a fixed budget.
 	verifyStart := time.Now()
 	_, insertErr := w.chain.InsertChain(types.Blocks{block})
 	bidBlockVerifyTimer.UpdateSince(verifyStart)
 	if insertErr != nil {
 		bidBlockVerifyFailedGauge.Inc(1)
-		// A failed local state read left the block unjudged, so it says nothing about the builder.
+		// Attachment, local state and other import errors do not prove a builder violation.
 		var violationCount int
-		if !errors.Is(insertErr, paymentlane.ErrStateUnavailable) {
+		var revokeDuration time.Duration
+		if core.IsInvalidBidBlock(insertErr, hash) {
+			revokeDuration = bidBlockRevokeDuration
 			reason := fmt.Sprintf("InsertChain err: %v", insertErr)
 			violationCount = w.permMgr.RevokeForViolation(task.bidBlockInfo.builder, reason, hash, block.NumberU64())
 			w.afterBidBlockRevoke()
@@ -413,7 +402,7 @@ func (w *worker) handleBidBlockResult(block *types.Block, task *task) {
 			"receiptHash", block.ReceiptHash(),
 			"builder", task.bidBlockInfo.builder,
 			"violationCount", violationCount,
-			"revokeDuration", bidBlockRevokeDuration,
+			"revokeDuration", revokeDuration,
 			"err", insertErr)
 		return
 	}

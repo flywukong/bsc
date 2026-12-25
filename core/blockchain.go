@@ -3649,8 +3649,7 @@ func (bc *BlockChain) publishBadBidBlockEvidence() {
 // unverified blocks straight to InsertChain, so an earlier reject proves nothing
 // about the sealer and would let any peer frame a builder.
 func (bc *BlockChain) reportBadBidBlockEvidence(block *types.Block, err error) {
-	// A block this node could not judge is no evidence against the builder.
-	if errors.Is(err, paymentlane.ErrStateUnavailable) {
+	if !IsInvalidBidBlock(err, block.Hash()) {
 		return
 	}
 	builder, ok := badBidBlockBuilder(block)
